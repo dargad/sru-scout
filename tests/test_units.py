@@ -124,6 +124,40 @@ def test_llm_reply_parsing():
     assert parse_reply("no json", "u") == []
 
 
+def test_llm_receives_release_stages_and_description_end():
+    from sru_scout.llm import LLMAnalyzer, MAX_DESCRIPTION_CHARS, TRUNCATED
+    from sru_scout.models import BugReview, MergeProposal, PendingEntry, QueuedUpload
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": "[]"}}]}
+
+    class Session:
+        def post(self, url, json, timeout):
+            self.payload = json
+            return Response()
+
+    session = Session()
+    analyzer = LLMAnalyzer("url", "model", session=session)
+    b = BugReview(1, "u", title="bug", series=[
+        SeriesStatus("devel", "Fix Released", codename="tenacious", package="pkg"),
+        SeriesStatus("noble", "In Progress", package="pkg"),
+        SeriesStatus("jammy", "Fix Committed", package="pkg"),
+    ], pending=[PendingEntry(1, "jammy", "pkg", "1", flags=["verification-failed"])],
+        queued=[QueuedUpload("noble", "other", "2", "Unapproved")],
+        merge_proposals=[MergeProposal("mp", "Merged", series="tenacious")])
+    description = "START " + "x" * MAX_DESCRIPTION_CHARS + " END"
+    assert analyzer.analyze(b, [], description) == []
+    system, message = [m["content"] for m in session.payload["messages"]]
+    assert "verification" in system and "-proposed" in system
+    for text in ("tenacious", "Fix Released", "noble", "In Progress", "jammy", "Fix Committed",
+                 "verification-failed", "Unapproved", "Merged", "START", "END", TRUNCATED):
+        assert text in message
+
+
 def test_sru_team_boilerplate_is_ignored_and_not_a_resolution():
     accepted = "Hello X, or anyone else affected,\n\nAccepted atlas into noble-proposed. If it is a regression, please report."
     comments = [c("desc", "text"), c("a", "NACK this", 1), c("sru", accepted, 2)]

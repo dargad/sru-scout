@@ -80,6 +80,41 @@ def test_lint_levels():
     assert bug(series, [Patch("p", "w", "d", [], failed)]).level == "sponsor-attention"
 
 
+def test_released_series_lint_does_not_block_pending_backports():
+    series = [
+        SeriesStatus("devel", "Fix Released", codename="tenacious"),
+        SeriesStatus("tenacious", "Fix Released", codename="tenacious"),
+        SeriesStatus("noble", "In Progress"),
+    ]
+    released = MergeProposal("old", "Merged", series="tenacious", lint=lint("error", "warning"))
+    active = MergeProposal("new", "Needs review", series="noble", lint=lint())
+    b = bug(series, mps=[released, active])
+    assert b.level == "sponsor-attention"
+    assert not any("sru-lint:" in f.text for f in b.findings)
+    assert released.lint.count("error") == 1
+
+
+def test_lint_errors_still_count_for_pending_or_unknown_series():
+    series = [SeriesStatus("devel", "Fix Released", codename="tenacious"), SeriesStatus("noble", "In Progress")]
+    for artifact in (
+        Patch("mixed", "w", "d", ["tenacious", "noble"], lint("error")),
+        Patch("unknown", "w", "d", [], lint("error")),
+        MergeProposal("unknown", "Needs review", series="unknown", lint=lint("error")),
+        MergeProposal("pending", "Merged", series="noble", lint=lint("error")),
+    ):
+        args = {"patches": [artifact]} if isinstance(artifact, Patch) else {"mps": [artifact]}
+        assert bug(series, **args).level == "engineer-attention"
+
+
+def test_lint_for_ambiguous_series_with_pending_task_is_not_ignored():
+    series = [
+        SeriesStatus("devel", "Fix Released", codename="tenacious", package="one"),
+        SeriesStatus("tenacious", "In Progress", package="two"),
+    ]
+    mp = MergeProposal("mp", "Needs review", series="tenacious", lint=lint("error"))
+    assert bug(series, mps=[mp]).level == "engineer-attention"
+
+
 def test_blocker_beats_everything():
     b = bug([SeriesStatus("noble", "In Progress")], [Patch("p", "w", "d", [], lint("error"))], blockers=[Blocker("blocker", "nack", "comment")])
     assert b.level == "blocked"

@@ -162,7 +162,18 @@ def classify_bug(bug: BugReview) -> None:
                 if missing:
                     flag("engineer-attention", f"No patch/MP identified for: {', '.join(missing)}", bug.url)
 
-    for name, _, lint, url in artifacts:
+    def historical_artifact(series: list[str]) -> bool:
+        if not series:
+            return False
+        for name in series:
+            tasks = [s for s in bug.series if name in (s.series, s.codename)]
+            if not tasks or any(s.status != "Fix Released" and not s.closed and not s.eol for s in tasks):
+                return False
+        return True
+
+    for name, series, lint, url in artifacts:
+        if historical_artifact(series):
+            continue
         if lint is None:
             continue
         if not lint.ran:

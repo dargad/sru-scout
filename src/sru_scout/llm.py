@@ -18,8 +18,13 @@ TRUNCATED = "[... truncated by sru-scout ...]"
 PROMPT = """You assist an Ubuntu SRU (Stable Release Update) reviewer.
 Below are the current description of a Launchpad bug, then its comments and merge proposal comments, oldest first.
 The comment transcript may be truncated at the start.
-Text ending in "[... truncated by sru-scout ...]" was cut short for length; never report it as truncated or incomplete.
-List only issues that still block, or may block, releasing the fix to the stable series.
+Text marked "[... truncated by sru-scout ...]" was omitted for length; never infer that omitted information is missing.
+Use the supplied current task, queue, pending-SRU and merge proposal statuses rather than inferring them from old comments.
+Queue and pending-SRU entries identify package uploads, which may contain unrelated changes.
+List only actionable issues that currently block, or may block, progress on the affected stable series.
+For a series not yet accepted into -proposed, missing acceptance or -proposed verification is a future step, not an engineer blocker.
+Do not question whether the development fix is released when its current task is Fix Released.
+Do not report old lint or version issues on a released series.
 Ignore issues that later comments show were resolved.
 Do not report on the presence of the SRU template; that is checked separately.
 Reply with a JSON array only; each item:
@@ -54,8 +59,26 @@ class LLMAnalyzer:
         text = "\n".join(transcript)[-MAX_CHARS:]
         description = description.strip()
         if len(description) > MAX_DESCRIPTION_CHARS:
-            description = f"{description[:MAX_DESCRIPTION_CHARS]}\n{TRUNCATED}"
+            half = MAX_DESCRIPTION_CHARS // 2
+            description = f"{description[:half]}\n{TRUNCATED}\n{description[-half:]}"
         template = "present" if bug.has_sru_template else "missing or incomplete"
+        facts = {
+            "tasks": [
+                {"package": s.package, "series": s.series, "codename": s.codename, "status": s.status, "eol": s.eol}
+                for s in bug.series
+            ],
+            "pending_sru": [
+                {"package": p.package, "series": p.series, "version": p.version, "flags": p.flags}
+                for p in bug.pending
+            ],
+            "upload_queue": [
+                {"package": q.package, "series": q.series, "version": q.version, "status": q.status}
+                for q in bug.queued
+            ],
+            "merge_proposals": [
+                {"url": mp.web_url, "series": mp.series, "status": mp.status} for mp in bug.merge_proposals
+            ],
+        }
         resp = self.session.post(
             self.url,
             json={
@@ -66,6 +89,7 @@ class LLMAnalyzer:
                     {
                         "role": "user",
                         "content": f"Bug: {bug.title}\nTags: {', '.join(bug.tags)}\nSRU template: {template}\n\n"
+                        f"=== Current collected status ===\n{json.dumps(facts)}\n\n"
                         f"=== Description ===\n{description}\n\n=== Comments ===\n{text}",
                     },
                 ],

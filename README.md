@@ -6,7 +6,7 @@ For every card it:
 
 1. Finds the Launchpad bug(s) referenced by the card (summary, description, links, remote links, comments as a last resort). Cards without one are skipped.
 2. Reads the per-series bug task status. Series that are *Fix Committed* / *Fix Released* (or closed / EOL) are skipped.
-3. For the remaining series it collects attached patches and linked merge proposals and runs `sru-lint check <url>` on each (patch attachment data, or the merge proposal preview diff).
+3. For the remaining series it collects attached patches and linked merge proposals and runs `sru-lint check <url>` on each (patch attachment data, or the merge proposal preview diff). Lint results remain visible, but findings for artifacts attributed only to released, closed or EOL series do not affect triage.
 4. For releases where the package may sit in -proposed, reads its entry on the proposed-migration excuses page (`https://ubuntu-archive-team.ubuntu.com/proposed-migration/<release>/update_excuses.html#<package>`): autopkgtest regressions, missing builds, uninstallable/impossible dependencies and migration block requests. Disable with `--no-excuses`.
 5. Scans bug tags, bug comments, merge proposal comments, votes and status for blockers (rule based; optionally an LLM pass).
 6. Classifies each bug (and card) as `blocked`, `engineer-attention`, `sponsor-attention`, `review`, `ready` or `done` and renders a CLI and/or HTML report. The HTML report is keyed by Launchpad bug number and lists each bug once; it contains no Jira references. Its overview keeps columns aligned and lets long package names and release badges wrap without separating a package from its releases.
@@ -64,7 +64,7 @@ export SRU_SCOUT_LLM_MODEL=gpt-4o-mini
 export SRU_SCOUT_LLM_API_KEY=...
 ```
 
-The LLM output is added to the rule-based findings; failures are logged and ignored.
+The LLM receives current task, upload queue, pending-SRU and merge proposal statuses alongside the description and comments. It is instructed not to treat post-acceptance verification as a pre-upload blocker. The LLM output is added to the rule-based findings; failures are logged and ignored.
 
 ## Limitations
 
