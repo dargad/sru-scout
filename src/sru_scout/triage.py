@@ -4,18 +4,18 @@ from __future__ import annotations
 
 import re
 
-from sru_scout.models import LEVELS, AutopkgtestResult, BugReview, Finding, IssueReview
+from sru_scout.models import LEVELS, AutopkgtestResult, BugReview, Finding, IssueReview, SeriesStatus
 from sru_scout.pending import REPORT_URL
 
 # pending-sru flag -> (level, explanation)
 _PENDING_FLAGS = {
-    "verification-failed": ("engineer-attention", "verification failed"),
-    "block-proposed": ("blocked", "tagged block-proposed, double-check before release"),
-    "incomplete": ("engineer-attention", "bug is Incomplete"),
-    "removal-candidate": ("engineer-attention", "candidate for removal from -proposed (no verification)"),
-    "verified": ("review", "verified, can be released"),
-    "messages": ("review", "new comments since it was accepted in -proposed"),
-    "broken": ("review", "listed as duplicate/inaccessible"),
+    "verification-failed": ("engineer-attention", "Engineer needs to investigate and fix: verification failed"),
+    "block-proposed": ("blocked", "SRU team needs to resolve the block: tagged block-proposed, double-check before release"),
+    "incomplete": ("engineer-attention", "Engineer needs to update the bug: bug is Incomplete"),
+    "removal-candidate": ("engineer-attention", "Engineer needs to verify the fix: candidate for removal from -proposed (no verification)"),
+    "verified": ("review", "SRU team needs to review for release: verified, can be released"),
+    "messages": ("review", "Sponsor needs to review new comments since it was accepted in -proposed"),
+    "broken": ("review", "Sponsor needs to investigate: listed as duplicate/inaccessible"),
 }
 MIN_PROPOSED_DAYS = 7
 
@@ -59,7 +59,7 @@ def classify_bug(bug: BugReview) -> None:
         bug.attention_reasons = [f.text for f in bug.findings]
 
     if not bug.accessible:
-        flag("engineer-attention", bug.error or "Launchpad bug is not accessible (private?)", bug.url)
+        flag("engineer-attention", f"Engineer needs to investigate access to the Launchpad bug: {bug.error or 'not accessible (private?)'}", bug.url)
         finish()
         return
 
@@ -76,7 +76,7 @@ def classify_bug(bug: BugReview) -> None:
         finish()
         return
     if not bug.series:
-        flag("engineer-attention", "Bug has no Ubuntu package tasks", bug.url)
+        flag("engineer-attention", "Engineer needs to add or identify Ubuntu package tasks: bug has no Ubuntu package tasks", bug.url)
 
     def verification_tag(*names: str) -> str | None:
         tag = next((t for t in to_verify if t.removeprefix("verification-needed-") in names), None)
@@ -92,22 +92,22 @@ def classify_bug(bug: BugReview) -> None:
             if name in _PENDING_FLAGS:
                 message = _PENDING_FLAGS[name][1]
                 if name == "verified" and (p.days is None or p.days < MIN_PROPOSED_DAYS):
-                    message = "verified, but must remain in -proposed for at least 7 days"
+                    message = "SRU team needs to review after the minimum aging period: verified, but must remain in -proposed for at least 7 days"
                     if p.days is None:
                         message += " (age unknown)"
                     else:
                         message += f" ({p.days} days elapsed)"
-                flag(_PENDING_FLAGS[name][0], f"{where}: {message}", report_url)
+                flag(_PENDING_FLAGS[name][0], f"{message}: {where}", report_url)
         if p.builds_not_ok:
-            flag("engineer-attention", f"{where}: builds not OK ({', '.join(p.builds_not_ok)})", report_url)
+            flag("engineer-attention", f"Engineer needs to investigate and fix builds: {where}: builds not OK ({', '.join(p.builds_not_ok)})", report_url)
         if not p.flags:
             if tag := verification_tag(p.series):
-                flag("engineer-attention", f"{where}: verification needed ({tag})", bug.url)
+                flag("engineer-attention", f"Engineer needs to verify the fix: {where}: verification needed ({tag})", bug.url)
             else:
                 found.append(Finding("ready", f"{where}: awaiting verification", report_url))
         task = next((s for s in bug.series if s.series == p.series), None)
         if task and task.pending:
-            flag("review", f"LP task for {p.series} is '{task.status}' although {where}", task.url)
+            flag("review", f"Engineer needs to check and update the LP task: LP task for {p.series} is '{task.status}' although {where}", task.url)
 
     in_proposed = {p.series for p in bug.pending}
     names = []
@@ -115,13 +115,13 @@ def classify_bug(bug: BugReview) -> None:
         if s.series in in_proposed:
             continue
         if tag := verification_tag(s.series, s.codename):
-            flag("engineer-attention", f"Fix Committed in {s.series}: verification needed ({tag})", bug.url)
+            flag("engineer-attention", f"Engineer needs to verify the fix: Fix Committed in {s.series}: verification needed ({tag})", bug.url)
         else:
             names.append(s.series)
     if names:
         found.append(Finding("ready", f"Fix Committed: {', '.join(names)}", bug.url))
     for tag in to_verify:
-        flag("engineer-attention", f"Verification needed ({tag})", bug.url)
+        flag("engineer-attention", f"Engineer needs to verify the fix: Verification needed ({tag})", bug.url)
     # Nothing to do until the SRU team accepts it into -proposed.
     for q in bug.queued:
         found.append(Finding("ready", f"{q.package} {q.version} in the {q.series} upload queue ({q.status}), awaiting SRU team review", q.url))
@@ -130,21 +130,21 @@ def classify_bug(bug: BugReview) -> None:
         codename = next((s.codename for s in bug.series if s.series == e.series and s.codename), e.series)
         where = f"{e.package} {e.new_version} in {codename}-proposed"
         for bug_id in e.block_bugs:
-            flag("blocked", f"{where}: migration blocked as requested in LP: #{bug_id}", f"https://bugs.launchpad.net/bugs/{bug_id}")
+            flag("blocked", f"SRU team needs to resolve the migration block: {where}: migration blocked as requested in LP: #{bug_id}", f"https://bugs.launchpad.net/bugs/{bug_id}")
         if e.regressions:
-            flag("engineer-attention", f"{where}: autopkgtest regressions: {_tests(e.regressions)}", e.url)
+            flag("engineer-attention", f"Engineer needs to investigate and resolve autopkgtest regressions: {where}: autopkgtest regressions: {_tests(e.regressions)}", e.url)
         problems = [t for t in e.issues + e.info if _MIGRATION_PROBLEM.search(t)]
         if problems:
             more = f" (+{len(problems) - 1} more)" if len(problems) > 1 else ""
-            flag("engineer-attention", f"{where}: {_shorten(problems[0])}{more}", e.url)
+            flag("engineer-attention", f"Engineer needs to investigate and resolve migration issues: {where}: {_shorten(problems[0])}{more}", e.url)
         if e.tests_running and not e.regressions:
             found.append(Finding("ready", f"{where}: {e.tests_running} autopkgtest(s) still running", e.url))
 
     if any(s.series == "devel" for s in to_upload) and len(bug.series) > 1:
-        flag("review", "Development release is not fixed yet", bug.url)
+        flag("review", "Engineer needs to address the development release: Development release is not fixed yet", bug.url)
 
     if (to_upload or not bug.series) and not bug.has_sru_template:
-        flag("engineer-attention", "SRU template ([Impact], [Test Plan], [Where problems could occur]) is incomplete", bug.url)
+        flag("engineer-attention", "Engineer needs to complete the SRU template ([Impact], [Test Plan], [Where problems could occur])", bug.url)
 
     artifacts = [(p.title, p.series, p.lint, p.web_url) for p in bug.patches]
     artifacts += [
@@ -153,14 +153,15 @@ def classify_bug(bug: BugReview) -> None:
     ]
     if to_upload or not bug.series:
         if not artifacts:
-            flag("engineer-attention", "No patches or merge proposals found for the pending series", bug.url)
+            names = ", ".join(s.series for s in to_upload) or "the pending series"
+            flag("engineer-attention", f"Engineer needs to prepare fixes/patches for {names}: No patches or merge proposals found", bug.url)
         else:
             unattributed = any(not series for _, series, _, _ in artifacts)
             covered = {s for _, series, _, _ in artifacts for s in series}
             if not unattributed:
                 missing = [s.series for s in to_upload if s.series != "devel" and s.series not in covered]
                 if missing:
-                    flag("engineer-attention", f"No patch/MP identified for: {', '.join(missing)}", bug.url)
+                    flag("engineer-attention", f"Engineer needs to prepare fixes/patches: No patch/MP identified for: {', '.join(missing)}", bug.url)
 
     def historical_artifact(series: list[str]) -> bool:
         if not series:
@@ -177,11 +178,11 @@ def classify_bug(bug: BugReview) -> None:
         if lint is None:
             continue
         if not lint.ran:
-            flag("sponsor-attention", f"sru-lint did not run on {name}: {lint.error}", url)
+            flag("sponsor-attention", f"Sponsor needs to run or investigate sru-lint on {name}: {lint.error}", url)
         elif lint.count("error"):
-            flag("engineer-attention", f"sru-lint: {lint.count('error')} error(s) in {name}", url)
+            flag("engineer-attention", f"Engineer needs to fix sru-lint errors: sru-lint: {lint.count('error')} error(s) in {name}", url)
         elif lint.count("warning"):
-            flag("review", f"sru-lint: {lint.count('warning')} warning(s) in {name}", url)
+            flag("review", f"Sponsor needs to review sru-lint warnings: sru-lint: {lint.count('warning')} warning(s) in {name}", url)
 
     reported_by_pending = {f for p in bug.pending for f in p.flags}
     resolved = [b for b in bug.blockers if b.maybe_resolved]
@@ -192,18 +193,52 @@ def classify_bug(bug: BugReview) -> None:
             flag_name in reported_by_pending and b.summary.startswith(prefix) for flag_name, prefix in _TAG_DUPLICATES
         ):
             continue
-        flag("blocked" if b.severity == "blocker" else "engineer-attention", b.summary, b.url)
+        if b.source == "tag" and b.summary.startswith("Release blocked by SRU team"):
+            action = "SRU team needs to resolve the release block"
+        else:
+            action = "Engineer needs to review and address"
+        flag("blocked" if b.severity == "blocker" else "engineer-attention", f"{action}: {b.summary}", b.url)
     if resolved:
         flag(
             "review",
-            f"{len(resolved)} earlier concern(s) in comments look resolved by later comments; skim to confirm",
+            f"Sponsor needs to skim comments to confirm: {len(resolved)} earlier concern(s) in comments look resolved by later comments",
             resolved[0].url,
         )
 
-    # Nothing left for the engineer; uploads still in the unapproved queue look the same as not uploaded.
-    if to_upload and artifacts and level not in ("blocked", "engineer-attention"):
-        series = ", ".join(s.series for s in to_upload)
-        flag("sponsor-attention", f"Ready for a sponsor to review and upload: {series}", bug.url)
+    # A package's queued upload may not contain this bug's change.
+    active = [s for s in bug.series if not s.closed and not s.eol and s.status != "Fix Released"]
+
+    def relevant(series: list[str], include_proposed: bool = False) -> list[SeriesStatus]:
+        return [
+            s for s in active
+            if (include_proposed or s.series not in in_proposed)
+            and (not series or s.series in series or s.codename in series)
+        ]
+
+    for patch in bug.patches:
+        targets = relevant(patch.series)
+        if targets or not bug.series:
+            names = ", ".join(dict.fromkeys(s.series for s in targets)) or ", ".join(patch.series) or "unknown series"
+            if patch.lint and patch.lint.ran and patch.lint.count("error"):
+                action = "review the patch after the engineer fixes the sru-lint errors"
+            elif not bug.series or any(s.series in uploaded for s in targets):
+                action = "review the patch and check whether it is included in the upload queue; upload if still needed"
+            else:
+                action = "review and upload the patch"
+            flag("sponsor-attention", f"Sponsor needs to {action}: {patch.title} ({names})", patch.web_url)
+    for mp in bug.merge_proposals:
+        targets = relevant([mp.series] if mp.series else [], include_proposed=mp.status == "Needs review")
+        if (not targets and bug.series) or mp.status in ("Rejected", "Work in progress", "Superseded"):
+            continue
+        names = ", ".join(dict.fromkeys(s.series for s in targets)) or mp.series or "unknown series"
+        if mp.status in ("Needs review", ""):
+            action = "review merge proposal"
+            if mp.lint and mp.lint.ran and mp.lint.count("error"):
+                action += " after the engineer fixes the sru-lint errors"
+            flag("sponsor-attention", f"Sponsor needs to {action} for {names}; check whether the fix is already uploaded", mp.web_url)
+        elif not bug.series or any(s.series not in uploaded for s in targets):
+            action = "review the merge proposal after the engineer fixes the sru-lint errors" if mp.lint and mp.lint.ran and mp.lint.count("error") else "review and upload the merge proposal"
+            flag("sponsor-attention", f"Sponsor needs to {action} for {names}", mp.web_url)
 
     if not found:
         linted = any(lint is not None for _, _, lint, _ in artifacts)
@@ -219,7 +254,7 @@ def classify_bug(bug: BugReview) -> None:
 def classify_issue(issue: IssueReview) -> None:
     if not issue.bugs:
         issue.level = "engineer-attention"
-        issue.reasons = ["No Launchpad bug could be found in the Jira card"]
+        issue.reasons = ["Engineer needs to add or identify a Launchpad bug: No Launchpad bug could be found in the Jira card"]
         return
     issue.level = _worst(*(b.level for b in issue.bugs))
     issue.reasons = [

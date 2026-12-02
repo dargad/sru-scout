@@ -27,6 +27,9 @@ Do not question whether the development fix is released when its current task is
 Do not report old lint or version issues on a released series.
 Ignore issues that later comments show were resolved.
 Do not report on the presence of the SRU template; that is checked separately.
+Describe the specific action needed and the affected series or artifact when the evidence supports it.
+For example, identify an already-used upload version and ask the engineer to revise the patch when the evidence shows a conflict.
+Do not assume a queued package upload contains this bug's change or that its version conflicts without evidence.
 Reply with a JSON array only; each item:
 {"severity": "blocker" | "concern", "summary": "<one sentence>", "comment_url": "<url or empty>"}
 Reply [] if nothing blocks the release."""

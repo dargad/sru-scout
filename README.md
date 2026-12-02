@@ -5,8 +5,8 @@ Agent that reviews the Ubuntu SRU Jira board ([SI board 1017](https://warthogs.a
 For every card it:
 
 1. Finds the Launchpad bug(s) referenced by the card (summary, description, links, remote links, comments as a last resort). Cards without one are skipped.
-2. Reads the per-series bug task status. Series that are *Fix Committed* / *Fix Released* (or closed / EOL) are skipped.
-3. For the remaining series it collects attached patches and linked merge proposals and runs `sru-lint check <url>` on each (patch attachment data, or the merge proposal preview diff). Lint results remain visible, but findings for artifacts attributed only to released, closed or EOL series do not affect triage.
+2. Reads the per-series bug task status, pending-SRU report and package upload queues.
+3. For active tasks it collects attached patches and linked merge proposals and runs `sru-lint check <url>` on each (patch attachment data, or the merge proposal preview diff). Lint results remain visible, but findings for artifacts attributed only to released, closed or EOL series do not affect triage.
 4. For releases where the package may sit in -proposed, reads its entry on the proposed-migration excuses page (`https://ubuntu-archive-team.ubuntu.com/proposed-migration/<release>/update_excuses.html#<package>`): autopkgtest regressions, missing builds, uninstallable/impossible dependencies and migration block requests. Disable with `--no-excuses`.
 5. Scans bug tags, bug comments, merge proposal comments, votes and status for blockers (rule based; optionally an LLM pass).
 6. Classifies each bug (and card) as `blocked`, `engineer-attention`, `sponsor-attention`, `review`, `ready` or `done` and renders a CLI and/or HTML report. The HTML report is keyed by Launchpad bug number and lists each bug once; it contains no Jira references. Its overview keeps columns aligned and lets long package names and release badges wrap without separating a package from its releases.
@@ -47,12 +47,13 @@ Use `--fail-on-attention` to get exit code 1 when any card is blocked or needs e
 |-------|---------|
 | `blocked` | Unresolved strong blocker: `block-proposed*` / `regression-*` tags, rejected/disapproved MP, NACK, FTBFS, autopkgtest regressions, migration blocked on request in a bug (excuses page) |
 | `engineer-attention` (shown as *Engineer*) | The patch author / bug owner has to act: incomplete SRU template, no patch/MP for a pending series, sru-lint errors, reviewer change requests, verification failed (`verification-failed*` tag or comment), bug Incomplete, not verified in time or not building in -proposed, autopkgtest regressions / missing builds / uninstallable packages on the excuses page, inaccessible bug |
-| `sponsor-attention` (shown as *Sponsor*) | A sponsor / uploader has to act: nothing is left for the engineer and the patches/MPs for series not yet in -proposed wait for review and upload, or sru-lint could not run on them |
+| `sponsor-attention` (shown as *Sponsor*) | A sponsor / uploader needs to review a patch or MP, check whether it has been uploaded, upload it when appropriate, or investigate an sru-lint failure. Separate engineer findings take priority in the overall level but do not hide sponsor actions. |
 | `review` | sru-lint warnings, possibly-resolved concerns, development release not fixed yet (listed under `sponsor-attention` when a sponsor is needed anyway) |
 | `ready` | Nothing to do right now, e.g. the fix is in -proposed awaiting verification |
-| `done` | Every series task is Fix Committed/Released or closed |
+| `done` | Every series task is Fix Released, closed or EOL, with no pending-SRU entry or outstanding verification tag |
 
 Comment analysis is keyword based and deliberately conservative: it flags things for a human to read, it does not approve anything. A finding is marked "possibly resolved" when a later comment contains words like "fixed" or "updated".
+Actionable findings name the responsible role and next step. Queue entries are package-wide, not proof that a particular bug's patch was uploaded; sponsors should check the upload before acting. Patch review status is not available from attachment metadata, so attached patches may require a sponsor to confirm their status.
 
 ### Optional LLM comment analysis
 
@@ -74,5 +75,5 @@ The LLM receives current task, upload queue, pending-SRU and merge proposal stat
 ## Development
 
 ```sh
-uv run pytest
+uv run python -m pytest -q
 ```

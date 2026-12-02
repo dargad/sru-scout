@@ -60,18 +60,20 @@ class SruAgent:
         review.package, review.series = self.lp.series_statuses(bug)
         annotate_series(review.series, self.lp.ubuntu_series())
 
-        # Releases whose fix is in -proposed or the upload queue are already uploaded; patches matter only for the rest.
+        # A package's queued upload is not necessarily the fix for this bug.
         review.pending = self.pending.for_bug(review.bug_id) if self.pending else []
         uploaded = {p.series for p in review.pending}
         review.queued = self._queued(review.package, [s for s in review.series if s.pending and s.series not in uploaded])
-        uploaded |= {q.series for q in review.queued}
         review.excuses = self._excuses(review) if self.excuses else []
-        needs_upload = not review.series or any(s.pending and s.series not in uploaded for s in review.series)
-        if not needs_upload and not review.pending:
+        needs_artifacts = not review.series or any(
+            not s.closed and not s.eol and s.status != "Fix Released"
+            for s in review.series
+        )
+        if not needs_artifacts and not review.pending:
             return
 
         comments = self.lp.comments(bug)
-        if needs_upload:
+        if needs_artifacts:
             review.patches = self.lp.patches(bug)[-self.max_patches :]
             review.merge_proposals = self.lp.merge_proposals(bug)
             if self.linter:

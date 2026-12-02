@@ -31,12 +31,12 @@ def test_fix_committed_with_verification_needed_tag_needs_engineer():
     tags = ["verification-needed", "verification-needed-noble"]
     b = bug(fixed, tags=tags)
     assert b.level == "engineer-attention" and [f.text for f in b.findings] == [
-        "Fix Committed in noble: verification needed (verification-needed-noble)",
+        "Engineer needs to verify the fix: Fix Committed in noble: verification needed (verification-needed-noble)",
         "Fix Committed: jammy",
     ]
     b = bug(fixed[:1], pending=[PendingEntry(1, "noble", "pkg", "1.0", 2)], tags=tags)
     assert b.level == "engineer-attention" and [f.text for f in b.findings] == [
-        "pkg 1.0 in noble-proposed, 2 days: verification needed (verification-needed-noble)"
+        "Engineer needs to verify the fix: pkg 1.0 in noble-proposed, 2 days: verification needed (verification-needed-noble)"
     ]
     assert bug(fixed, tags=["verification-done-noble"]).level == "ready"
     assert bug(fixed, tags=["verification-needed"]).level == "engineer-attention"
@@ -67,7 +67,7 @@ def test_no_artifacts_needs_engineer():
 def test_clean_patch_waits_for_sponsor():
     p = Patch("fix", "w", "d", [], lint("info"))
     b = bug([SeriesStatus("noble", "In Progress")], [p])
-    assert b.level == "sponsor-attention" and b.findings[0].text.endswith("upload: noble")
+    assert b.level == "sponsor-attention" and "review and upload the patch: fix (noble)" in b.findings[0].text
 
 
 def test_lint_levels():
@@ -75,7 +75,8 @@ def test_lint_levels():
     warned = bug(series, [Patch("p", "w", "d", [], lint("warning"))])
     assert warned.level == "sponsor-attention" and [f.level for f in warned.findings] == ["sponsor-attention", "review"]
     errors = bug(series, [Patch("p", "w", "d", [], lint("error"))])
-    assert errors.level == "engineer-attention" and not any(f.level == "sponsor-attention" for f in errors.findings)
+    assert errors.level == "engineer-attention"
+    assert any(f.level == "sponsor-attention" and "after the engineer fixes" in f.text for f in errors.findings)
     failed = LintResult("u", ran=False, error="boom")
     assert bug(series, [Patch("p", "w", "d", [], failed)]).level == "sponsor-attention"
 
@@ -131,7 +132,7 @@ def test_sponsor_is_asked_only_for_series_not_in_proposed():
 
     series = [SeriesStatus("noble", "Fix Committed"), SeriesStatus("jammy", "In Progress")]
     b = bug(series, [Patch("p", "w", "d", [], lint())], pending=[PendingEntry(1, "noble", "pkg", "1.0", 2)])
-    assert b.level == "sponsor-attention" and b.findings[0].text.endswith("upload: jammy")
+    assert b.level == "sponsor-attention" and b.findings[0].text.endswith("p (jammy)")
 
 
 def test_missing_series_coverage():
@@ -142,6 +143,81 @@ def test_missing_series_coverage():
     assert unattributed.level == "sponsor-attention"
     mp = bug(series, [Patch("p", "w", "d", ["noble"], lint())], [MergeProposal("m", "Needs review", series="jammy", lint=lint())])
     assert mp.level == "sponsor-attention"
+
+
+def test_sponsor_review_is_reported_alongside_engineer_work():
+    series = [SeriesStatus("noble", "In Progress"), SeriesStatus("jammy", "In Progress")]
+    mp = MergeProposal("https://lp/mp", "Needs review", series="noble", lint=lint())
+    b = bug(series, mps=[mp], has_sru_template=False)
+    assert b.level == "engineer-attention"
+    assert any("Engineer needs to" in f.text and "jammy" in f.text for f in b.findings)
+    assert any("Engineer needs to" in f.text and "SRU template" in f.text for f in b.findings)
+    assert any(f.level == "sponsor-attention" and "Sponsor needs to review" in f.text and f.url == mp.web_url
+               for f in b.findings)
+
+
+def test_queue_does_not_prove_a_proposal_or_patch_was_uploaded():
+    from sru_scout.models import QueuedUpload
+
+    series = [SeriesStatus("noble", "In Progress")]
+    queued = [QueuedUpload("noble", "pkg", "1.0", "Unapproved", "q")]
+    mp = MergeProposal("https://lp/mp", "Needs review", series="noble")
+    b = bug(series, mps=[mp], queued=queued)
+    assert b.level == "sponsor-attention"
+    assert any("Sponsor needs to review" in f.text and f.url == mp.web_url for f in b.findings)
+    b = bug(series, patches=[Patch("noble.debdiff", "patch", "d", ["noble"])], queued=queued)
+    assert b.level == "sponsor-attention"
+    assert any("Sponsor needs to" in f.text and "queue" in f.text for f in b.findings)
+
+
+def test_attention_findings_specify_an_actor_and_action():
+    b = bug(
+        [SeriesStatus("noble", "In Progress")],
+        mps=[MergeProposal("mp", "Needs review", series="noble", lint=lint("warning"))],
+        blockers=[Blocker("concern", "Version already used in upload queue", "llm")],
+    )
+    attention = [f for f in b.findings if f.level not in ("ready", "done")]
+    assert attention and all(" needs to " in f.text for f in attention)
+    assert any("Engineer needs to review and address" in f.text and "Version already used" in f.text for f in attention)
+
+
+def test_unreviewed_proposal_remains_actionable_in_proposed():
+    from sru_scout.models import PendingEntry
+
+    series = [SeriesStatus("noble", "Fix Committed")]
+    pending = [PendingEntry(1, "noble", "pkg", "1")]
+    mp = MergeProposal("mp", "Needs review", series="noble")
+    b = bug(series, mps=[mp], pending=pending)
+    assert b.level == "sponsor-attention"
+    assert any("Sponsor needs to review" in f.text and f.url == "mp" for f in b.findings)
+    mp.status = "Approved"
+    assert bug(series, mps=[mp], pending=pending).level == "ready"
+
+
+def test_unreviewed_proposal_with_no_tasks_still_needs_sponsor():
+    b = bug([], mps=[MergeProposal("mp", "Needs review", series="noble")])
+    assert b.level == "engineer-attention"
+    assert any(f.level == "sponsor-attention" and "noble" in f.text for f in b.findings)
+
+
+def test_agent_collects_artifacts_even_when_package_is_queued():
+    from unittest.mock import Mock
+
+    from sru_scout.agent import SruAgent
+    from sru_scout.launchpad import UbuntuSeries
+    from sru_scout.models import QueuedUpload
+
+    lp = Mock()
+    lp.bug.return_value = {"description": "[Impact] [Test Plan] [Where problems could occur]"}
+    lp.series_statuses.return_value = ("pkg", [SeriesStatus("noble", "In Progress", package="pkg")])
+    lp.ubuntu_series.return_value = [UbuntuSeries("noble", "24.04", "Supported")]
+    lp.queued_uploads.return_value = [QueuedUpload("noble", "pkg", "1", "Unapproved")]
+    lp.comments.return_value = []
+    lp.patches.return_value = []
+    lp.merge_proposals.return_value = [MergeProposal("mp", "Needs review", series="noble")]
+    result = SruAgent(lp).review_bug(1)
+    assert result.level == "sponsor-attention"
+    assert any(f.url == "mp" and "Sponsor needs to review" in f.text for f in result.findings)
 
 
 def test_private_bug():
@@ -206,7 +282,7 @@ def test_progress_line_description_only_when_not_done():
     issue = IssueReview("SI-2", "u", "s", bugs=[blocked])
     classify_issue(issue)
     # The worst reason comes first even though the lint warning was found earlier.
-    assert "-> NACK from reviewer" in progress_line(1, 1, issue).plain
+    assert "-> Engineer needs to review and address: NACK from reviewer" in progress_line(1, 1, issue).plain
 
 
 def test_resolved_concerns_are_grouped_and_tag_duplicates_dropped():
