@@ -53,7 +53,7 @@ Use `--fail-on-attention` to get exit code 1 when any card is blocked or needs e
 | `done` | Every series task is Fix Released, closed or EOL, with no pending-SRU entry or outstanding verification tag |
 
 Comment analysis is keyword based and deliberately conservative: it flags things for a human to read, it does not approve anything. A finding is marked "possibly resolved" when a later comment contains words like "fixed" or "updated".
-Actionable findings name the responsible role and next step. Queue entries are package-wide, not proof that a particular bug's patch was uploaded; sponsors should check the upload before acting. Patch review status is not available from attachment metadata, so attached patches may require a sponsor to confirm their status.
+Actionable findings name the responsible role and next step. Queue entries are package-wide; a patch is treated as uploaded only when its title identifies the exact queued version for every active target series. Otherwise, sponsors should check the upload before acting. Patch review status is not available from attachment metadata, so attached patches may require a sponsor to confirm their status.
 
 ### Optional LLM comment analysis
 

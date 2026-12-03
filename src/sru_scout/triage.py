@@ -43,6 +43,13 @@ def _tests(results: list[AutopkgtestResult], limit: int = 5) -> str:
     return ", ".join(names[:limit]) + more
 
 
+def _patch_has_version(title: str, version: str) -> bool:
+    if not version:
+        return False
+    title = re.sub(r"\.(debdiff|diff|patch)$", "", title, flags=re.I)
+    return version in re.split(r"[\s_/=]+", title)
+
+
 def classify_bug(bug: BugReview) -> None:
     """Fill bug.level, bug.findings (worst first) and bug.attention_reasons in place."""
     found: list[Finding] = []
@@ -151,6 +158,29 @@ def classify_bug(bug: BugReview) -> None:
         (f"merge proposal {mp.web_url.rsplit('/', 1)[-1]} ({mp.target.replace('refs/heads/', '') or '?'})", [mp.series] if mp.series else [], mp.lint, mp.web_url)
         for mp in bug.merge_proposals
     ]
+    # A queue entry is package-wide. Treat a patch as uploaded only when its
+    # title identifies the queued version for every active target series.
+    active = [s for s in bug.series if not s.closed and not s.eol and s.status != "Fix Released"]
+
+    def relevant(series: list[str], include_proposed: bool = False) -> list[SeriesStatus]:
+        return [
+            s for s in active
+            if (include_proposed or s.series not in in_proposed)
+            and (not series or s.series in series or s.codename in series)
+        ]
+
+    def queued_for_series(patch: Patch, series: SeriesStatus) -> bool:
+        return any(
+            q.series == series.series and _patch_has_version(patch.title, q.version)
+            for q in bug.queued
+        )
+
+    queued_patches = {
+        (patch.title, patch.web_url)
+        for patch in bug.patches
+        if (targets := relevant(patch.series)) and all(queued_for_series(patch, s) for s in targets)
+    }
+
     if to_upload or not bug.series:
         if not artifacts:
             names = ", ".join(s.series for s in to_upload) or "the pending series"
@@ -177,11 +207,13 @@ def classify_bug(bug: BugReview) -> None:
             continue
         if lint is None:
             continue
+        patch_queued = (name, url) in queued_patches
         if not lint.ran:
-            flag("sponsor-attention", f"Sponsor needs to run or investigate sru-lint on {name}: {lint.error}", url)
+            if not patch_queued:
+                flag("sponsor-attention", f"Sponsor needs to run or investigate sru-lint on {name}: {lint.error}", url)
         elif lint.count("error"):
             flag("engineer-attention", f"Engineer needs to fix sru-lint errors: sru-lint: {lint.count('error')} error(s) in {name}", url)
-        elif lint.count("warning"):
+        elif lint.count("warning") and not patch_queued:
             flag("review", f"Sponsor needs to review sru-lint warnings: sru-lint: {lint.count('warning')} warning(s) in {name}", url)
 
     reported_by_pending = {f for p in bug.pending for f in p.flags}
@@ -205,24 +237,15 @@ def classify_bug(bug: BugReview) -> None:
             resolved[0].url,
         )
 
-    # A package's queued upload may not contain this bug's change.
-    active = [s for s in bug.series if not s.closed and not s.eol and s.status != "Fix Released"]
-
-    def relevant(series: list[str], include_proposed: bool = False) -> list[SeriesStatus]:
-        return [
-            s for s in active
-            if (include_proposed or s.series not in in_proposed)
-            and (not series or s.series in series or s.codename in series)
-        ]
-
     for patch in bug.patches:
         targets = relevant(patch.series)
-        if targets or not bug.series:
-            names = ", ".join(dict.fromkeys(s.series for s in targets)) or ", ".join(patch.series) or "unknown series"
+        remaining = [s for s in targets if not queued_for_series(patch, s)]
+        if (remaining or not bug.series) and (patch.title, patch.web_url) not in queued_patches:
+            names = ", ".join(dict.fromkeys(s.series for s in remaining)) or ", ".join(patch.series) or "unknown series"
             if patch.lint and patch.lint.ran and patch.lint.count("error"):
                 action = "review the patch after the engineer fixes the sru-lint errors"
-            elif not bug.series or any(s.series in uploaded for s in targets):
-                action = "review the patch and check whether it is included in the upload queue; upload if still needed"
+            elif any(s.series in uploaded for s in remaining):
+                action = "review the patch and check whether its version is in the upload queue; upload if still needed"
             else:
                 action = "review and upload the patch"
             flag("sponsor-attention", f"Sponsor needs to {action}: {patch.title} ({names})", patch.web_url)

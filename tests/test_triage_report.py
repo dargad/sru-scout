@@ -170,6 +170,27 @@ def test_queue_does_not_prove_a_proposal_or_patch_was_uploaded():
     assert any("Sponsor needs to" in f.text and "queue" in f.text for f in b.findings)
 
 
+def test_patch_matching_queued_version_needs_no_sponsor_follow_up():
+    from sru_scout.models import QueuedUpload
+
+    series = [SeriesStatus("noble", "In Progress")]
+    queued = [QueuedUpload("noble", "pkg", "1.0-1", "Unapproved", "q")]
+    patch = Patch("pkg_1.0-1.debdiff", "patch", "d", ["noble"], lint("warning"))
+    b = bug(series, patches=[patch], queued=queued)
+    assert b.level == "ready"
+    assert all(f.level == "ready" for f in b.findings)
+
+    patch.title = "pkg_1.0-10.debdiff"
+    b = bug(series, patches=[patch], queued=queued)
+    assert b.level == "sponsor-attention"
+
+    series = [SeriesStatus("noble", "In Progress"), SeriesStatus("jammy", "In Progress")]
+    patch = Patch("pkg_1.0-1.debdiff", "patch", "d", ["noble", "jammy"])
+    b = bug(series, patches=[patch], queued=queued)
+    assert b.level == "sponsor-attention"
+    assert any("jammy" in f.text for f in b.findings if f.level == "sponsor-attention")
+
+
 def test_attention_findings_specify_an_actor_and_action():
     b = bug(
         [SeriesStatus("noble", "In Progress")],
