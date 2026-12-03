@@ -1,6 +1,9 @@
 name: Daily SRU report
 
 on:
+  push:
+    branches:
+      - master
   schedule:
     # Off the busy :00/:15/:30/:45 marks, where GitHub delays schedule events most
     - cron: "53 7 * * *"
